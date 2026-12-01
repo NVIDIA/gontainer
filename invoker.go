@@ -42,6 +42,10 @@ import (
 // the Invoke method for details.
 type Invoker struct {
 	registry *registry
+
+	// chain lists the factories being spawned in the resolution chain that
+	// this invoker was handed to; it is nil for the container-level invoker.
+	chain []*factory
 }
 
 // Invoke invokes the specified function with dependencies resolved from the container.
@@ -71,7 +75,7 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	// Resolve function arguments.
 	inArgs := make([]reflect.Value, 0, funcType.NumIn())
 	for index := 0; index < funcType.NumIn(); index++ {
-		result, err := i.registry.resolveService(funcType.In(index))
+		result, err := i.registry.resolveService(funcType.In(index), i.chain)
 		if err != nil {
 			return nil, err
 		}

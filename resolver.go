@@ -36,6 +36,10 @@ import (
 // requested type is not found or cannot be resolved.
 type Resolver struct {
 	registry *registry
+
+	// chain lists the factories being spawned in the resolution chain that
+	// this resolver was handed to; it is nil for the container-level resolver.
+	chain []*factory
 }
 
 // Resolve populates the target variable with the resolved service.
@@ -69,7 +73,7 @@ func (r *Resolver) Resolve(target any) error {
 	}
 
 	// Resolve the service by the target element type.
-	result, err := r.registry.resolveService(value.Type())
+	result, err := r.registry.resolveService(value.Type(), r.chain)
 	if err != nil {
 		return err
 	}

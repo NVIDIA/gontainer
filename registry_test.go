@@ -405,7 +405,7 @@ func TestRegistryResolveParallel(t *testing.T) {
 	wg.Add(10)
 	for x := 0; x < 10; x++ {
 		go func() {
-			values, err := registry.resolveByType(reflect.TypeOf(true), false)
+			values, err := registry.resolveByType(reflect.TypeOf(true), false, nil)
 			equal(t, err, nil)
 			equal(t, values[0].Interface(), true)
 			wg.Done()
@@ -474,7 +474,7 @@ func TestRegistryResolveWithErrors(t *testing.T) {
 	registry := &registry{}
 	equal(t, source.apply(registry), nil)
 
-	value, err := registry.resolveService(reflect.TypeOf(true))
+	value, err := registry.resolveService(reflect.TypeOf(true), nil)
 	equal(t, err != nil, true)
 	equal(t, value.IsValid(), false)
 	equal(t, normalizeSourceLines(fmt.Sprint(err)), ""+
@@ -597,4 +597,114 @@ func TestIsErrorInterface(t *testing.T) {
 	equal(t, isErrorInterface(reflect.TypeOf(&t3).Elem()), false)
 	equal(t, isErrorInterface(reflect.TypeOf(&t4).Elem()), false)
 	equal(t, isErrorInterface(reflect.TypeOf(&t5).Elem()), true)
+}
+
+// runWithTimeout runs fn and fails the test when it does not return in time,
+// so a deadlock is reported as a failure instead of hanging the whole suite.
+func runWithTimeout(t *testing.T, fn func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock: Run did not return")
+		return nil
+	}
+}
+
+// TestRegistryResolveSelfFromFactory verifies that a factory resolving its own
+// type through a Resolver reports a circular dependency instead of blocking.
+func TestRegistryResolveSelfFromFactory(t *testing.T) {
+	type en struct{}
+
+	var resolveErr error
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(r *Resolver) *en {
+				var e *en
+				resolveErr = r.Resolve(&e)
+				return &en{}
+			}),
+			NewEntrypoint(func(*en) {}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, errors.Is(resolveErr, ErrCircularDependency), true)
+
+	// The same applies to Invoker.
+	var invokeErr error
+	err = runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(i *Invoker) *en {
+				_, invokeErr = i.Invoke(func(*en) {})
+				return &en{}
+			}),
+			NewEntrypoint(func(*en) {}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, errors.Is(invokeErr, ErrCircularDependency), true)
+}
+
+// TestRegistryResolveDynamicCycle verifies that a factory resolving, inside its
+// body, a service that depends on that factory gets a circular dependency error.
+func TestRegistryResolveDynamicCycle(t *testing.T) {
+	type a struct{}
+	type b struct{}
+
+	var resolveErr error
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(r *Resolver) *a {
+				var dep *b
+				resolveErr = r.Resolve(&dep)
+				return &a{}
+			}),
+			NewFactory(func(*a) *b { return &b{} }),
+			NewEntrypoint(func(*a) {}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, errors.Is(resolveErr, ErrCircularDependency), true)
+}
+
+// TestRegistryResolveConcurrentIsNotCycle verifies that another goroutine
+// resolving a factory while it is being spawned waits for it and succeeds.
+func TestRegistryResolveConcurrentIsNotCycle(t *testing.T) {
+	type slow struct{}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var concurrentErr error
+
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func() *slow {
+				close(started)
+				<-release
+				return &slow{}
+			}),
+			NewEntrypoint(func(r *Resolver) {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					<-started
+					var s *slow
+					concurrentErr = r.Resolve(&s)
+				}()
+				go func() {
+					<-started
+					time.Sleep(50 * time.Millisecond)
+					close(release)
+				}()
+				var s *slow
+				_ = r.Resolve(&s)
+				<-done
+			}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, concurrentErr, nil)
 }
