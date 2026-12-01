@@ -79,7 +79,14 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	}
 
 	// Call the function and collect results.
-	outArgs := funcValue.Call(inArgs)
+	// The input type of a variadic last parameter is a slice, so the resolved
+	// value is passed as that slice.
+	var outArgs []reflect.Value
+	if funcType.IsVariadic() {
+		outArgs = funcValue.CallSlice(inArgs)
+	} else {
+		outArgs = funcValue.Call(inArgs)
+	}
 	results := make([]any, 0, len(outArgs))
 	for _, fnOut := range outArgs {
 		results = append(results, fnOut.Interface())

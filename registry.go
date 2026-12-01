@@ -397,8 +397,14 @@ func (r *registry) invokeFactory(fact *factory) error {
 		inValues = append(inValues, inValue)
 	}
 
-	// Call the factory using input arguments.
-	outValues := fact.funcValue.Call(inValues)
+	// Call the factory using input arguments. The input type of a variadic last
+	// parameter is a slice, so the resolved value is passed as that slice.
+	var outValues []reflect.Value
+	if fact.funcType.IsVariadic() {
+		outValues = fact.funcValue.CallSlice(inValues)
+	} else {
+		outValues = fact.funcValue.Call(inValues)
+	}
 
 	// Set factory output values.
 	fact.setOutValues(outValues)
