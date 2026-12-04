@@ -18,11 +18,8 @@
 package gontainer
 
 import (
-	"bytes"
 	"reflect"
-	"runtime"
 	"slices"
-	"strconv"
 	"sync"
 )
 
@@ -382,19 +379,8 @@ func (r *registry) spawnFactory(fact *factory, chain []*factory) error {
 	}
 
 	// Lock the factory spawn mutex.
-	// When the mutex is held by this very goroutine, the factory is being spawned
-	// up the call stack, e.g. through a resolver kept past its own factory.
-	if !fact.spawnMu.TryLock() {
-		if fact.spawnOwner.Load() == goroutineID() {
-			return newCircularDependencyError(nil)
-		}
-		fact.spawnMu.Lock()
-	}
-	fact.spawnOwner.Store(goroutineID())
-	defer func() {
-		fact.spawnOwner.Store(0)
-		fact.spawnMu.Unlock()
-	}()
+	fact.spawnMu.Lock()
+	defer fact.spawnMu.Unlock()
 
 	// Check again factory already spawned.
 	// Another goroutine may have spawned it while this one waited for the lock.
@@ -478,15 +464,4 @@ func isErrorInterface(typ reflect.Type) bool {
 func isCloseCallback(typ reflect.Type) bool {
 	refType := reflect.TypeOf(func() error { return nil })
 	return typ.Kind() == reflect.Func && typ == refType
-}
-
-// goroutineID returns the id of the calling goroutine. It is only used on the slow path,
-// where the spawn mutex is contended or just acquired, to tell a call made by the goroutine
-// that already spawns a factory from a call made by another one.
-func goroutineID() uint64 {
-	var buf [64]byte
-	// The header looks like "goroutine 123 [running]:".
-	header := bytes.TrimPrefix(buf[:runtime.Stack(buf[:], false)], []byte("goroutine "))
-	id, _ := strconv.ParseUint(string(header[:bytes.IndexByte(header, ' ')]), 10, 64)
-	return id
 }

@@ -21,7 +21,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // splitFuncName splits specified func name to package and a name.
@@ -117,9 +116,6 @@ type factory struct {
 
 	// Factory spawn mutex.
 	spawnMu sync.Mutex
-
-	// Id of the goroutine holding the spawn mutex, zero when none.
-	spawnOwner atomic.Uint64
 
 	// Factory is spawned mutex.
 	isSpawnedMu sync.RWMutex
