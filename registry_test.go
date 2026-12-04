@@ -405,7 +405,7 @@ func TestRegistryResolveParallel(t *testing.T) {
 	wg.Add(10)
 	for x := 0; x < 10; x++ {
 		go func() {
-			values, err := registry.resolveByType(reflect.TypeOf(true), false)
+			values, err := registry.resolveByType(reflect.TypeOf(true), false, nil)
 			equal(t, err, nil)
 			equal(t, values[0].Interface(), true)
 			wg.Done()
@@ -474,7 +474,7 @@ func TestRegistryResolveWithErrors(t *testing.T) {
 	registry := &registry{}
 	equal(t, source.apply(registry), nil)
 
-	value, err := registry.resolveService(reflect.TypeOf(true))
+	value, err := registry.resolveService(reflect.TypeOf(true), nil)
 	equal(t, err != nil, true)
 	equal(t, value.IsValid(), false)
 	equal(t, normalizeSourceLines(fmt.Sprint(err)), ""+
@@ -597,4 +597,471 @@ func TestIsErrorInterface(t *testing.T) {
 	equal(t, isErrorInterface(reflect.TypeOf(&t3).Elem()), false)
 	equal(t, isErrorInterface(reflect.TypeOf(&t4).Elem()), false)
 	equal(t, isErrorInterface(reflect.TypeOf(&t5).Elem()), true)
+}
+
+// runWithTimeout runs fn and fails the test when it does not return in time,
+// so a deadlock is reported as a failure instead of hanging the whole suite.
+func runWithTimeout(t *testing.T, fn func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock: Run did not return")
+		return nil
+	}
+}
+
+// TestRegistryDynamicSelfResolve tests that a factory resolving its own service through
+// any form of the built-in resolver or invoker gets a circular dependency error instead
+// of a deadlock, and that the factory is still spawned exactly once.
+func TestRegistryDynamicSelfResolve(t *testing.T) {
+	type serviceA struct{}
+
+	tests := []struct {
+		name    string
+		factory func(report func(error)) any
+	}{
+		{
+			name: "Resolver",
+			factory: func(report func(error)) any {
+				return func(r *Resolver) *serviceA {
+					var a *serviceA
+					report(r.Resolve(&a))
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "Invoker",
+			factory: func(report func(error)) any {
+				return func(i *Invoker) *serviceA {
+					_, err := i.Invoke(func(*serviceA) {})
+					report(err)
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "ResolverInterface",
+			factory: func(report func(error)) any {
+				return func(r interface{ Resolve(any) error }) *serviceA {
+					var a *serviceA
+					report(r.Resolve(&a))
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "InvokerInterface",
+			factory: func(report func(error)) any {
+				return func(i interface{ Invoke(any) ([]any, error) }) *serviceA {
+					_, err := i.Invoke(func(*serviceA) {})
+					report(err)
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "OptionalResolver",
+			factory: func(report func(error)) any {
+				return func(r Optional[*Resolver]) *serviceA {
+					var a *serviceA
+					report(r.Get().Resolve(&a))
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "MultipleResolver",
+			factory: func(report func(error)) any {
+				return func(rs Multiple[*Resolver]) *serviceA {
+					var a *serviceA
+					report(rs[0].Resolve(&a))
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "ResolverFromResolver",
+			factory: func(report func(error)) any {
+				return func(r *Resolver) *serviceA {
+					var inner *Resolver
+					if err := r.Resolve(&inner); err != nil {
+						report(err)
+						return &serviceA{}
+					}
+					var a *serviceA
+					report(inner.Resolve(&a))
+					return &serviceA{}
+				}
+			},
+		},
+		{
+			name: "ResolverFromInvoker",
+			factory: func(report func(error)) any {
+				return func(i *Invoker) *serviceA {
+					_, err := i.Invoke(func(inner *Resolver) {
+						var a *serviceA
+						report(inner.Resolve(&a))
+					})
+					if err != nil {
+						report(err)
+					}
+					return &serviceA{}
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var reports atomic.Int32
+			var resolveErr error
+			factory := NewFactory(tt.factory(func(err error) {
+				reports.Add(1)
+				resolveErr = err
+			}))
+
+			err := runWithTimeout(t, func() error {
+				return Run(factory, NewEntrypoint(func(*serviceA) {}))
+			})
+			equal(t, err, nil)
+			equal(t, reports.Load(), int32(1))
+			equal(t, errors.Is(resolveErr, ErrCircularDependency), true)
+			equal(t, normalizeSourceLines(fmt.Sprint(resolveErr)), ""+
+				"circular dependency\n\n"+
+				"Traceback:\n"+
+				"  Factory for *gontainer.serviceA")
+		})
+	}
+}
+
+// TestRegistryDynamicResolveIndependent tests that a factory resolving from its body a
+// service that does not depend on it gets the instance spawned by the service factory.
+func TestRegistryDynamicResolveIndependent(t *testing.T) {
+	type serviceA struct{}
+	// The field gives the type a non-zero size, so distinct instances never share an address.
+	type serviceB struct{ value int }
+
+	var spawned, resolved *serviceB
+	var resolveErr error
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(r *Resolver) *serviceA {
+				resolveErr = r.Resolve(&resolved)
+				return &serviceA{}
+			}),
+			NewFactory(func() *serviceB {
+				spawned = &serviceB{}
+				return spawned
+			}),
+			NewEntrypoint(func(*serviceA) {}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, resolveErr, nil)
+	equal(t, resolved != nil, true)
+	equal(t, resolved == spawned, true)
+}
+
+// TestRegistryDynamicEmbeddedResolver tests that a service embedding the built-in resolver
+// is resolved as the instance its factory returned.
+func TestRegistryDynamicEmbeddedResolver(t *testing.T) {
+	type locator struct{ *Resolver }
+
+	var spawned, resolved *locator
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(r *Resolver) *locator {
+				spawned = &locator{Resolver: r}
+				return spawned
+			}),
+			NewEntrypoint(func(l *locator) {
+				resolved = l
+			}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, resolved != nil, true)
+	equal(t, resolved == spawned, true)
+}
+
+// TestRegistryDynamicCycle tests that a cycle between two factories, closed while a factory
+// body resolves a service, reports a circular dependency error instead of a deadlock.
+func TestRegistryDynamicCycle(t *testing.T) {
+	type serviceA struct{}
+	type serviceB struct{}
+
+	t.Run("ThroughSignature", func(t *testing.T) {
+		var spawnedB atomic.Bool
+		var errA error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r *Resolver) *serviceA {
+					var b *serviceB
+					errA = r.Resolve(&b)
+					return &serviceA{}
+				}),
+				NewFactory(func(*serviceA) *serviceB {
+					spawnedB.Store(true)
+					return &serviceB{}
+				}),
+				NewEntrypoint(func(*serviceA) {}),
+			)
+		})
+		equal(t, err, nil)
+		equal(t, spawnedB.Load(), false)
+		equal(t, errors.Is(errA, ErrCircularDependency), true)
+		equal(t, normalizeSourceLines(fmt.Sprint(errA)), ""+
+			"circular dependency\n\n"+
+			"Traceback:\n"+
+			"  Factory for *gontainer.serviceA\n"+
+			"  Factory for *gontainer.serviceB")
+	})
+
+	t.Run("ThroughSignatureWithResolverInterface", func(t *testing.T) {
+		var errA error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r interface{ Resolve(any) error }) *serviceA {
+					var b *serviceB
+					errA = r.Resolve(&b)
+					return &serviceA{}
+				}),
+				NewFactory(func(*serviceA) *serviceB { return &serviceB{} }),
+				NewEntrypoint(func(*serviceA) {}),
+			)
+		})
+		equal(t, err, nil)
+		equal(t, errors.Is(errA, ErrCircularDependency), true)
+	})
+
+	t.Run("ThroughBodies", func(t *testing.T) {
+		var b *serviceB
+		var errA, errB error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r *Resolver) *serviceA {
+					errA = r.Resolve(&b)
+					return &serviceA{}
+				}),
+				NewFactory(func(r *Resolver) *serviceB {
+					var a *serviceA
+					errB = r.Resolve(&a)
+					return &serviceB{}
+				}),
+				NewEntrypoint(func(*serviceA) {}),
+			)
+		})
+		equal(t, err, nil)
+
+		// The cycle is reported to B, which closes it, so A still gets its service.
+		equal(t, errA, nil)
+		equal(t, b != nil, true)
+		equal(t, errors.Is(errB, ErrCircularDependency), true)
+		equal(t, normalizeSourceLines(fmt.Sprint(errB)), ""+
+			"circular dependency\n\n"+
+			"Traceback:\n"+
+			"  Factory for *gontainer.serviceA")
+	})
+}
+
+// TestRegistryDynamicResolveFromUnrelatedGoroutine tests that a goroutine unrelated to a
+// factory waits for the factory being spawned and gets the same instance.
+func TestRegistryDynamicResolveFromUnrelatedGoroutine(t *testing.T) {
+	// The field gives the type a non-zero size, so distinct instances never share an address.
+	type serviceA struct{ value int }
+
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var fromEntrypoint, fromGoroutine *serviceA
+	var goroutineErr error
+
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func() *serviceA {
+				// A second call must fail the calls check instead of panicking on a closed channel.
+				if calls.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				return &serviceA{}
+			}),
+			NewEntrypoint(func(r *Resolver) error {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					<-started
+					goroutineErr = r.Resolve(&fromGoroutine)
+				}()
+				go func() {
+					<-started
+					// Give the goroutine time to wait for the factory being spawned.
+					time.Sleep(50 * time.Millisecond)
+					close(release)
+				}()
+				err := r.Resolve(&fromEntrypoint)
+				<-done
+				return err
+			}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, goroutineErr, nil)
+	equal(t, fromGoroutine == fromEntrypoint, true)
+	equal(t, calls.Load(), int32(1))
+}
+
+// TestRegistryDynamicResolveAfterFactoryReturned tests that a resolver kept by a factory
+// behaves as an external resolver once the factory returned: it waits for a service that
+// is still being spawned instead of reporting a circular dependency.
+func TestRegistryDynamicResolveAfterFactoryReturned(t *testing.T) {
+	type serviceA struct{}
+	type serviceB struct{}
+
+	var callsB atomic.Int32
+	bStarted := make(chan struct{})
+	resolved := make(chan struct{})
+	var b *serviceB
+	var resolveErr error
+
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(r *Resolver) *serviceA {
+				// The goroutine outlives the factory, because the factory of B
+				// starts only after this one returns.
+				go func() {
+					defer close(resolved)
+					<-bStarted
+					resolveErr = r.Resolve(&b)
+				}()
+				return &serviceA{}
+			}),
+			NewFactory(func(*serviceA) *serviceB {
+				// A second call must fail the calls check instead of panicking on a closed channel.
+				if callsB.Add(1) == 1 {
+					close(bStarted)
+				}
+				// Give the goroutine time to resolve B while this factory is still running.
+				select {
+				case <-resolved:
+				case <-time.After(100 * time.Millisecond):
+				}
+				return &serviceB{}
+			}),
+			NewEntrypoint(func(*serviceB) { <-resolved }),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, resolveErr, nil)
+	equal(t, b != nil, true)
+	equal(t, callsB.Load(), int32(1))
+}
+
+// TestRegistryDynamicResolveFromFactoryGoroutine tests a goroutine that a factory starts
+// with its resolver. While the factory is running, resolving the factory itself or a
+// service that depends on it reports a circular dependency. Once the factory returned,
+// the resolver behaves as an external one.
+func TestRegistryDynamicResolveFromFactoryGoroutine(t *testing.T) {
+	// The field gives the type a non-zero size, so distinct instances never share an address.
+	type serviceA struct{ value int }
+	type serviceB struct{}
+
+	t.Run("SelfWhileRunning", func(t *testing.T) {
+		var goroutineErr error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r *Resolver) *serviceA {
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						var a *serviceA
+						goroutineErr = r.Resolve(&a)
+					}()
+					<-done
+					return &serviceA{}
+				}),
+				NewEntrypoint(func(*serviceA) {}),
+			)
+		})
+		equal(t, err, nil)
+		equal(t, errors.Is(goroutineErr, ErrCircularDependency), true)
+	})
+
+	t.Run("SelfAfterReturn", func(t *testing.T) {
+		returned := make(chan struct{})
+		done := make(chan struct{})
+		var resolved, spawned *serviceA
+		var goroutineErr error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r *Resolver) *serviceA {
+					go func() {
+						defer close(done)
+						<-returned
+						goroutineErr = r.Resolve(&resolved)
+					}()
+					return &serviceA{}
+				}),
+				NewEntrypoint(func(a *serviceA) {
+					spawned = a
+					close(returned)
+					<-done
+				}),
+			)
+		})
+		equal(t, err, nil)
+		equal(t, goroutineErr, nil)
+		equal(t, resolved == spawned, true)
+	})
+
+	t.Run("SpawningDependentWhileRunning", func(t *testing.T) {
+		// B is already being spawned and waits for A as its dependency.
+		var goroutineErr error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r *Resolver) *serviceA {
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						var b *serviceB
+						goroutineErr = r.Resolve(&b)
+					}()
+					<-done
+					return &serviceA{}
+				}),
+				NewFactory(func(*serviceA) *serviceB { return &serviceB{} }),
+				NewEntrypoint(func(*serviceB) {}),
+			)
+		})
+		equal(t, err, nil)
+		equal(t, errors.Is(goroutineErr, ErrCircularDependency), true)
+	})
+
+	t.Run("NewDependentWhileRunning", func(t *testing.T) {
+		// B is not requested by anyone else, so the goroutine starts spawning it.
+		var goroutineErr error
+		err := runWithTimeout(t, func() error {
+			return Run(
+				NewFactory(func(r *Resolver) *serviceA {
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						var b *serviceB
+						goroutineErr = r.Resolve(&b)
+					}()
+					<-done
+					return &serviceA{}
+				}),
+				NewFactory(func(*serviceA) *serviceB { return &serviceB{} }),
+				NewEntrypoint(func(*serviceA) {}),
+			)
+		})
+		equal(t, err, nil)
+		equal(t, errors.Is(goroutineErr, ErrCircularDependency), true)
+	})
 }

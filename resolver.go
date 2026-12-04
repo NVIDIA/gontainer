@@ -34,8 +34,17 @@ import (
 // Resolve panics when its target argument is not a valid, non-nil, writable pointer; see the
 // Resolve method for details. For a valid pointer, an error is returned if the service of the
 // requested type is not found or cannot be resolved.
+//
+// A Resolver received by a factory is intended to be used synchronously, from the factory body.
+// Once the factory has returned, the resolver is safe to use from any goroutine, but no longer
+// detects cycles.
 type Resolver struct {
+	// registry is the container registry that services are resolved from.
 	registry *registry
+
+	// chain lists the factories being spawned when the resolver was resolved;
+	// it is nil for the container-level resolver.
+	chain []*factory
 }
 
 // Resolve populates the target variable with the resolved service.
@@ -69,7 +78,7 @@ func (r *Resolver) Resolve(target any) error {
 	}
 
 	// Resolve the service by the target element type.
-	result, err := r.registry.resolveService(value.Type())
+	result, err := r.registry.resolveService(value.Type(), r.chain)
 	if err != nil {
 		return err
 	}
@@ -77,4 +86,17 @@ func (r *Resolver) Resolve(target any) error {
 	// Populate the target with the resolved service.
 	value.Set(result)
 	return nil
+}
+
+// replaceOutValue replaces the resolver output value with a copy of the resolver
+// carrying the chain. The copy lets a service resolved through it detect a factory
+// still being spawned in the same chain and report a circular dependency.
+func (r *Resolver) replaceOutValue(value reflect.Value, chain []*factory) reflect.Value {
+	// Return a copy of the resolver carrying the chain.
+	if value.Type() == reflect.TypeOf(r) {
+		return reflect.ValueOf(&Resolver{registry: r.registry, chain: chain})
+	}
+
+	// Keep a service that only embeds the resolver as is.
+	return value
 }

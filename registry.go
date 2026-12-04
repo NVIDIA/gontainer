@@ -19,6 +19,7 @@ package gontainer
 
 import (
 	"reflect"
+	"slices"
 	"sync"
 )
 
@@ -160,7 +161,7 @@ func (r *registry) invokeEntrypoints() error {
 	// Invoke all functions in the registry.
 	for _, fact := range r.entrypoints {
 		// Invoke the factory.
-		if err := r.invokeFactory(fact); err != nil {
+		if err := r.invokeFactory(fact, nil); err != nil {
 			errs = append(errs, newFactoryResolveFailedError(fact, err))
 
 			// The entrypoint was not invoked.
@@ -207,27 +208,27 @@ func (r *registry) closeFactories() error {
 }
 
 // resolveService resolves and returns the service based on the type.
-func (r *registry) resolveService(serviceType reflect.Type) (reflect.Value, error) {
+func (r *registry) resolveService(serviceType reflect.Type, chain []*factory) (reflect.Value, error) {
 	// Is a target type - optional container?
 	innerType, isOptional := isOptionalType(serviceType)
 	if isOptional {
-		return r.resolveOptional(serviceType, innerType)
+		return r.resolveOptional(serviceType, innerType, chain)
 	}
 
 	// Is a target type - multiple container?
 	innerType, isMultiple := isMultipleType(serviceType)
 	if isMultiple {
-		return r.resolveMultiple(serviceType, innerType)
+		return r.resolveMultiple(serviceType, innerType, chain)
 	}
 
 	// Resolve regular service.
-	return r.resolveRegular(serviceType)
+	return r.resolveRegular(serviceType, chain)
 }
 
 // resolveOptional resolves a service wrapped with an optional type.
-func (r *registry) resolveOptional(optionalType, serviceType reflect.Type) (reflect.Value, error) {
+func (r *registry) resolveOptional(optionalType, serviceType reflect.Type, chain []*factory) (reflect.Value, error) {
 	// Resolve the first matching service by a specified type.
-	serviceValues, err := r.resolveByType(serviceType, false)
+	serviceValues, err := r.resolveByType(serviceType, false, chain)
 	if err != nil {
 		return reflect.Value{}, err
 	}
@@ -248,9 +249,9 @@ func (r *registry) resolveOptional(optionalType, serviceType reflect.Type) (refl
 }
 
 // resolveMultiple resolves all services fits to the multiple type.
-func (r *registry) resolveMultiple(multipleType, serviceType reflect.Type) (reflect.Value, error) {
+func (r *registry) resolveMultiple(multipleType, serviceType reflect.Type, chain []*factory) (reflect.Value, error) {
 	// Resolve all matching services by a specified type.
-	serviceValues, err := r.resolveByType(serviceType, true)
+	serviceValues, err := r.resolveByType(serviceType, true, chain)
 	if err != nil {
 		return reflect.Value{}, err
 	}
@@ -260,9 +261,9 @@ func (r *registry) resolveMultiple(multipleType, serviceType reflect.Type) (refl
 }
 
 // resolveRegular resolves a regular (non-optional, non-multiple) service.
-func (r *registry) resolveRegular(serviceType reflect.Type) (reflect.Value, error) {
+func (r *registry) resolveRegular(serviceType reflect.Type, chain []*factory) (reflect.Value, error) {
 	// Resolve the first matching service by a specified type.
-	resolvedValues, err := r.resolveByType(serviceType, false)
+	resolvedValues, err := r.resolveByType(serviceType, false, chain)
 	if err != nil {
 		return reflect.Value{}, err
 	}
@@ -286,7 +287,7 @@ func (r *registry) resolveRegular(serviceType reflect.Type) (reflect.Value, erro
 // is spawned, which is what Multiple resolution needs. This matters for interface
 // types with several implementations: a regular or optional dependency must not
 // instantiate the implementations it does not return.
-func (r *registry) resolveByType(serviceType reflect.Type, all bool) ([]reflect.Value, error) {
+func (r *registry) resolveByType(serviceType reflect.Type, all bool, chain []*factory) ([]reflect.Value, error) {
 	// Lookup factory definitions to spawn by an output type.
 	factories := r.findFactories(serviceType, all)
 
@@ -296,7 +297,7 @@ func (r *registry) resolveByType(serviceType reflect.Type, all bool) ([]reflect.
 	// Spawn the selected factories.
 	for _, fact := range factories {
 		// Handle found factory definition.
-		if err := r.spawnFactory(fact); err != nil {
+		if err := r.spawnFactory(fact, chain); err != nil {
 			return nil, newFactoryResolveFailedError(fact, err)
 		}
 
@@ -305,8 +306,18 @@ func (r *registry) resolveByType(serviceType reflect.Type, all bool) ([]reflect.
 			return nil, newFactoryReturnedErrorError(fact, err)
 		}
 
+		// Get the factory result output.
+		value := fact.getOutValue()
+
+		// Replace a service output value for the chain.
+		if service, ok := value.Interface().(interface {
+			replaceOutValue(value reflect.Value, chain []*factory) reflect.Value
+		}); ok {
+			value = service.replaceOutValue(value, chain)
+		}
+
 		// Handle the factory result output.
-		results = append(results, fact.getOutValue())
+		results = append(results, value)
 	}
 
 	// Return resolved values.
@@ -354,18 +365,31 @@ func (r *registry) findFactories(serviceType reflect.Type, all bool) []*factory 
 }
 
 // spawnFactory instantiates specified factory definition.
-func (r *registry) spawnFactory(fact *factory) error {
+func (r *registry) spawnFactory(fact *factory, chain []*factory) error {
+	// Check factory already spawned.
+	// A spawned factory is never a cycle, even if it is still in the chain.
+	if fact.getIsSpawned() {
+		return nil
+	}
+
+	// Check factory is being spawned in the same chain.
+	// The chain already holds the factory lock, so this check must precede it.
+	if isActiveChain(chain) && slices.Contains(chain, fact) {
+		return newCircularDependencyError(nil)
+	}
+
 	// Lock the factory spawn mutex.
 	fact.spawnMu.Lock()
 	defer fact.spawnMu.Unlock()
 
-	// Check factory already spawned.
+	// Check again factory already spawned.
+	// Another goroutine may have spawned it while this one waited for the lock.
 	if fact.getIsSpawned() {
 		return nil
 	}
 
 	// Invoke the factory.
-	err := r.invokeFactory(fact)
+	err := r.invokeFactory(fact, chain)
 	if err != nil {
 		return err
 	}
@@ -382,13 +406,16 @@ func (r *registry) spawnFactory(fact *factory) error {
 	return nil
 }
 
-// invokeFactory calls the factory function and returns output values.
-func (r *registry) invokeFactory(fact *factory) error {
+// invokeFactory calls the factory function and saves output values.
+func (r *registry) invokeFactory(fact *factory, chain []*factory) error {
+	// Extend the chain with the factory, copying it because the chain is shared.
+	chain = append(slices.Clone(getActiveChain(chain)), fact)
+
 	// Get or spawn factory input values recursively.
 	inValues := make([]reflect.Value, 0, len(fact.inTypes))
 	for _, inType := range fact.inTypes {
 		// Resolve factory input dependency.
-		inValue, err := r.resolveService(inType)
+		inValue, err := r.resolveService(inType, chain)
 		if err != nil {
 			return err
 		}
@@ -405,6 +432,21 @@ func (r *registry) invokeFactory(fact *factory) error {
 
 	// Factory invoked successfully.
 	return nil
+}
+
+// isActiveChain reports whether the last factory of the chain is still being spawned. The
+// last factory owns the chain and is marked spawned once its function returns, after which
+// a resolver or invoker keeping the chain no longer runs inside any factory of it.
+func isActiveChain(chain []*factory) bool {
+	return len(chain) > 0 && !chain[len(chain)-1].getIsSpawned()
+}
+
+// getActiveChain returns the chain if it is active, and no chain otherwise.
+func getActiveChain(chain []*factory) []*factory {
+	if !isActiveChain(chain) {
+		return nil
+	}
+	return chain
 }
 
 // isEmptyInterface returns true when argument is an `any` interface.

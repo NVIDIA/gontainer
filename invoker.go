@@ -40,8 +40,17 @@ import (
 //
 // Invoke panics when its function argument is not a valid, non-nil function; see
 // the Invoke method for details.
+//
+// An Invoker received by a factory is intended to be used synchronously, from the factory body.
+// Once the factory has returned, the invoker is safe to use from any goroutine, but no longer
+// detects cycles.
 type Invoker struct {
+	// registry is the container registry that function arguments are resolved from.
 	registry *registry
+
+	// chain lists the factories being spawned when the invoker was resolved;
+	// it is nil for the container-level invoker.
+	chain []*factory
 }
 
 // Invoke invokes the specified function with dependencies resolved from the container.
@@ -77,7 +86,7 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	// Resolve function arguments.
 	inArgs := make([]reflect.Value, 0, funcType.NumIn())
 	for index := 0; index < funcType.NumIn(); index++ {
-		result, err := i.registry.resolveService(funcType.In(index))
+		result, err := i.registry.resolveService(funcType.In(index), i.chain)
 		if err != nil {
 			return nil, err
 		}
@@ -92,4 +101,17 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	}
 
 	return results, nil
+}
+
+// replaceOutValue replaces the invoker output value with a copy of the invoker
+// carrying the chain. The copy lets a function invoked through it detect a factory
+// still being spawned in the same chain and report a circular dependency.
+func (i *Invoker) replaceOutValue(value reflect.Value, chain []*factory) reflect.Value {
+	// Return a copy of the invoker carrying the chain.
+	if value.Type() == reflect.TypeOf(i) {
+		return reflect.ValueOf(&Invoker{registry: i.registry, chain: chain})
+	}
+
+	// Keep a service that only embeds the invoker as is.
+	return value
 }
