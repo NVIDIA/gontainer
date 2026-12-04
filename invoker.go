@@ -96,7 +96,15 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	return results, nil
 }
 
-// withChain returns a copy of the invoker that carries the chain.
-func (i *Invoker) withChain(chain []*factory) any {
-	return &Invoker{registry: i.registry, chain: chain}
+// replaceOutValue replaces the invoker output value with a copy of the invoker
+// carrying the chain. The copy lets a function invoked through it detect a factory
+// still being spawned in the same chain and report a circular dependency.
+func (i *Invoker) replaceOutValue(value reflect.Value, chain []*factory) reflect.Value {
+	// Return a copy of the invoker carrying the chain.
+	if value.Type() == reflect.TypeOf(i) {
+		return reflect.ValueOf(&Invoker{registry: i.registry, chain: chain})
+	}
+
+	// Keep a service that only embeds the invoker as is.
+	return value
 }

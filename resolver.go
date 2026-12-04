@@ -87,7 +87,15 @@ func (r *Resolver) Resolve(target any) error {
 	return nil
 }
 
-// withChain returns a copy of the resolver that carries the chain.
-func (r *Resolver) withChain(chain []*factory) any {
-	return &Resolver{registry: r.registry, chain: chain}
+// replaceOutValue replaces the resolver output value with a copy of the resolver
+// carrying the chain. The copy lets a service resolved through it detect a factory
+// still being spawned in the same chain and report a circular dependency.
+func (r *Resolver) replaceOutValue(value reflect.Value, chain []*factory) reflect.Value {
+	// Return a copy of the resolver carrying the chain.
+	if value.Type() == reflect.TypeOf(r) {
+		return reflect.ValueOf(&Resolver{registry: r.registry, chain: chain})
+	}
+
+	// Keep a service that only embeds the resolver as is.
+	return value
 }

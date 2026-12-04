@@ -767,6 +767,28 @@ func TestRegistryDynamicResolveIndependent(t *testing.T) {
 	equal(t, resolved == spawned, true)
 }
 
+// TestRegistryDynamicEmbeddedResolver tests that a service embedding the built-in resolver
+// is resolved as the instance its factory returned.
+func TestRegistryDynamicEmbeddedResolver(t *testing.T) {
+	type locator struct{ *Resolver }
+
+	var spawned, resolved *locator
+	err := runWithTimeout(t, func() error {
+		return Run(
+			NewFactory(func(r *Resolver) *locator {
+				spawned = &locator{Resolver: r}
+				return spawned
+			}),
+			NewEntrypoint(func(l *locator) {
+				resolved = l
+			}),
+		)
+	})
+	equal(t, err, nil)
+	equal(t, resolved != nil, true)
+	equal(t, resolved == spawned, true)
+}
+
 // TestRegistryDynamicCycle tests that a cycle between two factories, closed while a factory
 // body resolves a service, reports a circular dependency error instead of a deadlock.
 func TestRegistryDynamicCycle(t *testing.T) {

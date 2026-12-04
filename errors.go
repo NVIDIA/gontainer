@@ -78,9 +78,13 @@ func newFactoryTypeDuplicatedError(f *factory) error {
 	return fmt.Errorf("%w: %s\n\nTraceback:%s", ErrFactoryTypeDuplicated, f.getOutType(), formatFactoryFrame(f))
 }
 
-// newCircularDependencyError reports a cycle in the dependency graph starting at f.
+// newCircularDependencyError reports a cycle in the dependency graph starting at f, if set.
 func newCircularDependencyError(f *factory) error {
-	return fmt.Errorf("%w\n\nTraceback:%s", ErrCircularDependency, formatFactoryFrame(f))
+	tail := "\n\nTraceback:"
+	if f != nil {
+		tail += formatFactoryFrame(f)
+	}
+	return fmt.Errorf("%w%s", ErrCircularDependency, tail)
 }
 
 // newFactoryResolveFailedError appends f as an outer frame to an already-rendered resolve error.
