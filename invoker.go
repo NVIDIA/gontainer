@@ -42,9 +42,7 @@ import (
 // the Invoke method for details.
 //
 // An Invoker received by a factory is intended to be used synchronously, from the factory body.
-// Once the factory has returned, the invoker is safe to use from any goroutine, but it can no
-// longer detect a cycle: using it from the body of another factory to resolve that same factory
-// blocks forever.
+// Once the factory has returned, the invoker is safe to use from any goroutine.
 type Invoker struct {
 	// registry is the container registry that function arguments are resolved from.
 	registry *registry
