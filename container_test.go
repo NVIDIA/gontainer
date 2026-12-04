@@ -180,6 +180,11 @@ func TestNewFactoryPanics(t *testing.T) {
 			want: "expected a non-nil function",
 		},
 		{
+			name: "VariadicFunction",
+			call: func() { NewFactory(func(...string) *testService1 { return nil }) },
+			want: "expected a non-variadic function",
+		},
+		{
 			name: "SignatureNoResults",
 			call: func() { NewFactory(func() {}) },
 			want: "unsupported function signature",
@@ -243,6 +248,11 @@ func TestNewEntrypointPanics(t *testing.T) {
 			name: "TypedNilFunction",
 			call: func() { NewEntrypoint(nilEntrypointFunc) },
 			want: "expected a non-nil function",
+		},
+		{
+			name: "VariadicFunction",
+			call: func() { NewEntrypoint(func(...string) {}) },
+			want: "expected a non-variadic function",
 		},
 		{
 			name: "SignatureNonErrorResult",

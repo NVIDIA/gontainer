@@ -47,9 +47,10 @@ type Invoker struct {
 // Invoke invokes the specified function with dependencies resolved from the container.
 //
 // Invoke validates its function argument eagerly and panics on a programmer error: when
-// function is an untyped nil, is not a function, or is a typed nil function. For a valid
-// function, Invoke returns an error only when a dependency cannot be resolved; errors
-// produced by the function itself are returned among the []any results, not as the error.
+// function is an untyped nil, is not a function, is a typed nil function, or is variadic.
+// For a valid function, Invoke returns an error only when a dependency cannot be resolved;
+// errors produced by the function itself are returned among the []any results, not as the
+// error.
 func (i *Invoker) Invoke(function any) ([]any, error) {
 	// Validate the function is not nil.
 	funcType := reflect.TypeOf(function)
@@ -66,6 +67,11 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	funcValue := reflect.ValueOf(function)
 	if funcValue.IsNil() {
 		panic(fmt.Sprintf("%s Invoker.Invoke: expected a non-nil function, got nil %s", panicPrefix, funcType))
+	}
+
+	// Validate the function is not variadic.
+	if funcType.IsVariadic() {
+		panic(fmt.Sprintf("%s Invoker.Invoke: expected a non-variadic function, got %s", panicPrefix, funcType))
 	}
 
 	// Resolve function arguments.

@@ -155,6 +155,11 @@ func TestInvokerInvokePanics(t *testing.T) {
 			call: func() { _, _ = invoker.Invoke(nilInvokeFunc) },
 			want: "expected a non-nil function",
 		},
+		{
+			name: "VariadicFunction",
+			call: func() { _, _ = invoker.Invoke(func(...string) {}) },
+			want: "expected a non-variadic function",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
