@@ -1065,3 +1065,31 @@ func TestRegistryDynamicResolveFromFactoryGoroutine(t *testing.T) {
 		equal(t, errors.Is(goroutineErr, ErrCircularDependency), true)
 	})
 }
+
+// TestRegistryDynamicResolveByKeptResolver tests that a resolver kept by a returned factory
+// reports a cycle, instead of blocking, when another factory uses it to resolve itself.
+func TestRegistryDynamicResolveByKeptResolver(t *testing.T) {
+	type holder struct{ resolver *Resolver }
+	type target struct{}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(
+			NewFactory(func(r *Resolver) *holder { return &holder{resolver: r} }),
+			NewFactory(func(h *holder) (*target, error) {
+				var self *target
+				return &target{}, h.resolver.Resolve(&self)
+			}),
+			NewEntrypoint(func(*target) {}),
+		)
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCircularDependency) {
+			t.Fatalf("want circular dependency error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("factory resolving itself through a kept resolver blocked")
+	}
+}
