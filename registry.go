@@ -23,13 +23,6 @@ import (
 	"sync"
 )
 
-// resolverType and invokerType are the injectable service types that are bound
-// to a resolution chain when passed to a factory.
-var (
-	resolverType = reflect.TypeOf((*Resolver)(nil))
-	invokerType  = reflect.TypeOf((*Invoker)(nil))
-)
-
 // registry contains all defined factories.
 type registry struct {
 	factories   []*factory
@@ -313,8 +306,16 @@ func (r *registry) resolveByType(serviceType reflect.Type, all bool, chain []*fa
 			return nil, newFactoryReturnedErrorError(fact, err)
 		}
 
+		// Get the factory result output.
+		value := fact.getOutValue()
+
+		// Give the built-in resolver and invoker the chain they are resolved in.
+		if carrier, ok := value.Interface().(interface{ withChain([]*factory) any }); ok {
+			value = reflect.ValueOf(carrier.withChain(chain))
+		}
+
 		// Handle the factory result output.
-		results = append(results, fact.getOutValue())
+		results = append(results, value)
 	}
 
 	// Return resolved values.
@@ -361,17 +362,16 @@ func (r *registry) findFactories(serviceType reflect.Type, all bool) []*factory 
 	return factories
 }
 
-// spawnFactory instantiates specified factory definition. The chain holds the
-// factories whose functions are currently running in the same resolution chain:
-// when fact is already in it, the factory is waiting for itself and an error is
-// returned instead of blocking on its own spawn mutex.
+// spawnFactory instantiates specified factory definition.
 func (r *registry) spawnFactory(fact *factory, chain []*factory) error {
-	// A factory that is already spawned is safe to return even from inside its chain.
+	// Check factory already spawned.
+	// A spawned factory is never a cycle, even if it is still in the chain.
 	if fact.getIsSpawned() {
 		return nil
 	}
 
-	// Detect a re-entrant resolve of a factory that is still being spawned.
+	// Check factory is being spawned in the same chain.
+	// The chain already holds the factory lock, so this check must precede it.
 	if slices.Contains(chain, fact) {
 		return newCircularDependencyError(fact)
 	}
@@ -380,7 +380,8 @@ func (r *registry) spawnFactory(fact *factory, chain []*factory) error {
 	fact.spawnMu.Lock()
 	defer fact.spawnMu.Unlock()
 
-	// Check factory already spawned.
+	// Check again factory already spawned.
+	// Another goroutine may have spawned it while this one waited for the lock.
 	if fact.getIsSpawned() {
 		return nil
 	}
@@ -403,12 +404,9 @@ func (r *registry) spawnFactory(fact *factory, chain []*factory) error {
 	return nil
 }
 
-// invokeFactory calls the factory function and returns output values. The chain
-// lists the factories being spawned above this one; the Resolver and Invoker
-// passed to the factory function carry the chain extended with fact, so that
-// resolving services from inside the function can detect a cycle.
+// invokeFactory calls the factory function and saves output values.
 func (r *registry) invokeFactory(fact *factory, chain []*factory) error {
-	// Extend the chain with a fresh backing array, it is shared with other goroutines.
+	// Extend the chain with the factory, copying it because the chain is shared.
 	chain = append(slices.Clone(chain), fact)
 
 	// Get or spawn factory input values recursively.
@@ -418,14 +416,6 @@ func (r *registry) invokeFactory(fact *factory, chain []*factory) error {
 		inValue, err := r.resolveService(inType, chain)
 		if err != nil {
 			return err
-		}
-
-		// Give the factory a resolver and an invoker bound to its chain.
-		switch inType {
-		case resolverType:
-			inValue = reflect.ValueOf(&Resolver{registry: r, chain: chain})
-		case invokerType:
-			inValue = reflect.ValueOf(&Invoker{registry: r, chain: chain})
 		}
 
 		// Append resolved input value.

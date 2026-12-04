@@ -38,10 +38,11 @@ import (
 // A Resolver received by a factory is intended to be used synchronously, from the factory body.
 // Once the factory has returned, the resolver is safe to use from any goroutine.
 type Resolver struct {
+	// registry is the container registry that services are resolved from.
 	registry *registry
 
-	// chain lists the factories being spawned in the resolution chain that
-	// this resolver was handed to; it is nil for the container-level resolver.
+	// chain lists the factories being spawned when the resolver was resolved;
+	// it is nil for the container-level resolver.
 	chain []*factory
 }
 
@@ -84,4 +85,9 @@ func (r *Resolver) Resolve(target any) error {
 	// Populate the target with the resolved service.
 	value.Set(result)
 	return nil
+}
+
+// withChain returns a copy of the resolver that carries the chain.
+func (r *Resolver) withChain(chain []*factory) any {
+	return &Resolver{registry: r.registry, chain: chain}
 }

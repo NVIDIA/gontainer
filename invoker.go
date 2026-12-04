@@ -44,10 +44,11 @@ import (
 // An Invoker received by a factory is intended to be used synchronously, from the factory body.
 // Once the factory has returned, the invoker is safe to use from any goroutine.
 type Invoker struct {
+	// registry is the container registry that function arguments are resolved from.
 	registry *registry
 
-	// chain lists the factories being spawned in the resolution chain that
-	// this invoker was handed to; it is nil for the container-level invoker.
+	// chain lists the factories being spawned when the invoker was resolved;
+	// it is nil for the container-level invoker.
 	chain []*factory
 }
 
@@ -93,4 +94,9 @@ func (i *Invoker) Invoke(function any) ([]any, error) {
 	}
 
 	return results, nil
+}
+
+// withChain returns a copy of the invoker that carries the chain.
+func (i *Invoker) withChain(chain []*factory) any {
+	return &Invoker{registry: i.registry, chain: chain}
 }
