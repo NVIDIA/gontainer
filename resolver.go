@@ -36,7 +36,8 @@ import (
 // requested type is not found or cannot be resolved.
 //
 // A Resolver received by a factory is intended to be used synchronously, from the factory body.
-// Once the factory has returned, the resolver is safe to use from any goroutine.
+// Once the factory has returned, the resolver is safe to use from any goroutine, but no longer
+// detects cycles.
 type Resolver struct {
 	// registry is the container registry that services are resolved from.
 	registry *registry
