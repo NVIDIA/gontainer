@@ -182,7 +182,7 @@ func TestNewFactoryPanics(t *testing.T) {
 		{
 			name: "VariadicFunction",
 			call: func() { NewFactory(func(...string) *testService1 { return nil }) },
-			want: "variadic functions are not supported",
+			want: "expected a non-variadic function",
 		},
 		{
 			name: "SignatureNoResults",
@@ -252,7 +252,7 @@ func TestNewEntrypointPanics(t *testing.T) {
 		{
 			name: "VariadicFunction",
 			call: func() { NewEntrypoint(func(...string) {}) },
-			want: "variadic functions are not supported",
+			want: "expected a non-variadic function",
 		},
 		{
 			name: "SignatureNonErrorResult",

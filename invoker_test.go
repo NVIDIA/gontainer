@@ -158,7 +158,7 @@ func TestInvokerInvokePanics(t *testing.T) {
 		{
 			name: "VariadicFunction",
 			call: func() { _, _ = invoker.Invoke(func(...string) {}) },
-			want: "variadic functions are not supported",
+			want: "expected a non-variadic function",
 		},
 	}
 	for _, tt := range tests {

@@ -106,9 +106,10 @@ type Option interface {
 //
 // NewFactory validates its function argument eagerly and panics on a programmer
 // error: when function is an untyped nil, is not a function, is a typed nil
-// function, is variadic, or has an unsupported signature. Failures that occur later for a
-// valid factory (during dependency resolution, graph construction, factory
-// execution, or cleanup) are reported as an error from Run, never as a panic.
+// function, is variadic, or has an unsupported signature. Failures that occur
+// later for a valid factory (during dependency resolution, graph construction,
+// factory execution, or cleanup) are reported as an error from Run, never as a
+// panic.
 func NewFactory(function any, opts ...FactoryOption) *Factory {
 	// Examples shown to the caller on misuse.
 	const examples = "Valid usage:\n" +
@@ -134,11 +135,9 @@ func NewFactory(function any, opts ...FactoryOption) *Factory {
 		panic(fmt.Sprintf("%s NewFactory: expected a non-nil function, got nil %s\n\n%s", panicPrefix, funcType, examples))
 	}
 
-	// Validate the function is not variadic: a variadic parameter has no
-	// unambiguous meaning, use Multiple[T] or a slice parameter instead.
+	// Validate the function is not variadic.
 	if funcType.IsVariadic() {
-		panic(fmt.Sprintf("%s NewFactory: variadic functions are not supported, got %s; "+
-			"use gontainer.Multiple[T] or a slice parameter instead\n\n%s", panicPrefix, funcType, examples))
+		panic(fmt.Sprintf("%s NewFactory: expected a non-variadic function, got %s\n\n%s", panicPrefix, funcType, examples))
 	}
 
 	// Prepare factory description.
@@ -327,9 +326,9 @@ func (s *factorySettings) appendAnnotation(value any) {
 //
 // NewEntrypoint validates its function argument eagerly and panics on a
 // programmer error: when function is an untyped nil, is not a function, is a
-// typed nil function, is variadic, or has an unsupported signature. Failures that occur
-// later for a valid entrypoint (during dependency resolution or entrypoint
-// execution) are reported as an error from Run, never as a panic.
+// typed nil function, is variadic, or has an unsupported signature. Failures
+// that occur later for a valid entrypoint (during dependency resolution or
+// entrypoint execution) are reported as an error from Run, never as a panic.
 func NewEntrypoint(function any, opts ...EntrypointOption) *Entrypoint {
 	// Examples shown to the caller on misuse.
 	const examples = "Valid usage:\n" +
@@ -353,11 +352,9 @@ func NewEntrypoint(function any, opts ...EntrypointOption) *Entrypoint {
 		panic(fmt.Sprintf("%s NewEntrypoint: expected a non-nil function, got nil %s\n\n%s", panicPrefix, funcType, examples))
 	}
 
-	// Validate the function is not variadic: a variadic parameter has no
-	// unambiguous meaning, use Multiple[T] or a slice parameter instead.
+	// Validate the function is not variadic.
 	if funcType.IsVariadic() {
-		panic(fmt.Sprintf("%s NewEntrypoint: variadic functions are not supported, got %s; "+
-			"use gontainer.Multiple[T] or a slice parameter instead\n\n%s", panicPrefix, funcType, examples))
+		panic(fmt.Sprintf("%s NewEntrypoint: expected a non-variadic function, got %s\n\n%s", panicPrefix, funcType, examples))
 	}
 
 	// Prepare entrypoint description.
