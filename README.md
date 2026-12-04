@@ -623,9 +623,9 @@ In addition, the public interface validates its arguments eagerly and panics on
 misuse. These panics indicate a programming error in the caller, not a runtime failure:
 
 - `NewFactory` and `NewEntrypoint` panic when the argument is `nil`, is not a
-  function, is a typed nil function, or has an unsupported signature.
-- `Invoker.Invoke` panics when the argument is `nil`, is not a function, or is a
-  typed nil function.
+  function, is a typed nil function, is variadic, or has an unsupported signature.
+- `Invoker.Invoke` panics when the argument is `nil`, is not a function, is a
+  typed nil function, or is variadic.
 - `Resolver.Resolve` panics when the target is not a valid, non-nil, writable
   pointer.
 
