@@ -34,6 +34,9 @@ import (
 // Resolve panics when its target argument is not a valid, non-nil, writable pointer; see the
 // Resolve method for details. For a valid pointer, an error is returned if the service of the
 // requested type is not found or cannot be resolved.
+//
+// A Resolver received by a factory is intended to be used synchronously, from the factory body.
+// Once the factory has returned, the resolver is safe to use from any goroutine.
 type Resolver struct {
 	registry *registry
 

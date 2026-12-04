@@ -532,6 +532,10 @@ func(resolver *gontainer.Resolver) *Service
 func(invoker *gontainer.Invoker) *Service
 ```
 
+> [!CAUTION]
+> The `Resolver` and `Invoker` received by a factory are intended to be used synchronously, from the factory body.
+> Once the factory has returned, they are safe to use from any goroutine.
+
 ### Special Types
 
 Gontainer provides special types for declaring optional and multiple

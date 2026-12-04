@@ -40,6 +40,9 @@ import (
 //
 // Invoke panics when its function argument is not a valid, non-nil function; see
 // the Invoke method for details.
+//
+// An Invoker received by a factory is intended to be used synchronously, from the factory body.
+// Once the factory has returned, the invoker is safe to use from any goroutine.
 type Invoker struct {
 	registry *registry
 
